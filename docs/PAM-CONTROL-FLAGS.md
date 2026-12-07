@@ -42,7 +42,7 @@ Modern PAM uses bracket notation for fine-grained control:
 ### Fingerprint-only service
 
 ```pam
-auth    requisite    pam_lid_block.so
+auth    requisite    /path/to/pam_lid_block.so
 auth    required     pam_fprintd.so
 ```
 
@@ -52,7 +52,7 @@ auth    required     pam_fprintd.so
 ### Fingerprint before password
 
 ```pam
-auth    [authinfo_unavail=1 default=ignore]    pam_lid_block.so
+auth    [authinfo_unavail=1 default=ignore]    /path/to/pam_lid_block.so
 auth    sufficient                             pam_fprintd.so
 auth    required                               pam_unix.so
 ```

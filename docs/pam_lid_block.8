@@ -33,11 +33,13 @@ The lid is closed.
 .B PAM_IGNORE
 The lid is open, or its state could not be read (fail-safe: fingerprint proceeds).
 .SH EXAMPLES
+PAM does not search the default install directory (\fI/usr/local/lib/security\fR), so the examples name the module by full path. Adjust the path to where the module is installed.
+.PP
 Fingerprint-only service (\fI/etc/pam.d/gdm-fingerprint\fR):
 .PP
 .RS
 .nf
-auth    requisite    pam_lid_block.so
+auth    requisite    /usr/local/lib/security/pam_lid_block.so
 auth    required     pam_fprintd.so
 .fi
 .RE
@@ -46,7 +48,7 @@ Fingerprint before password (\fI/etc/pam.d/sudo\fR):
 .PP
 .RS
 .nf
-auth    [authinfo_unavail=1 default=ignore]    pam_lid_block.so
+auth    [authinfo_unavail=1 default=ignore]    /usr/local/lib/security/pam_lid_block.so
 auth    sufficient                              pam_fprintd.so
 auth    required                                pam_unix.so
 .fi
