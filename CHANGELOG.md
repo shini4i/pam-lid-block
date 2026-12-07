@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-07
+
 ### Added
 
 - Add the `pam_lid_block.so` PAM module, which returns `PAM_AUTHINFO_UNAVAIL` while the lid is closed and `PAM_IGNORE` otherwise
@@ -26,4 +28,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Build the released `check-lid` without test hooks; the v0.1.0 asset honoured `CHECK_LID_TEST_*` environment variables that force the reported lid state
 
-[Unreleased]: https://github.com/shini4i/pam-lid-block/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/shini4i/pam-lid-block/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/shini4i/pam-lid-block/compare/v0.1.0...v0.2.0
+[0.1.0]: https://github.com/shini4i/pam-lid-block/releases/tag/v0.1.0
