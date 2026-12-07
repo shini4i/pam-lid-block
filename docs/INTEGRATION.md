@@ -1,19 +1,42 @@
 # PAM Integration Guide
 
-This guide explains how to integrate `check-lid` with PAM on various Linux distributions.
+This guide explains how to integrate `pam_lid_block.so` and `check-lid` with PAM on various Linux distributions.
 
 ## Table of Contents
 
-- [Understanding the PAM Rule](#understanding-the-pam-rule)
+- [Understanding the PAM Rules](#understanding-the-pam-rules)
 - [NixOS](#nixos)
 - [Arch Linux](#arch-linux)
 - [Debian/Ubuntu](#debianubuntu)
 - [Fedora](#fedora)
 - [Troubleshooting](#troubleshooting)
 
-## Understanding the PAM Rule
+## Understanding the PAM Rules
 
-The core PAM rule pattern is:
+### PAM module (recommended)
+
+```pam
+# Fingerprint-only service
+auth    requisite                              /path/to/pam_lid_block.so
+auth    required                               pam_fprintd.so
+
+# Fingerprint before password
+auth    [authinfo_unavail=1 default=ignore]    /path/to/pam_lid_block.so
+auth    sufficient                             pam_fprintd.so
+```
+
+**How it works:**
+
+1. With the lid closed, the module returns `PAM_AUTHINFO_UNAVAIL`
+2. `requisite` ends a fingerprint-only stack with that code; GDM reports it as "service unavailable" and stops retrying
+3. `[authinfo_unavail=1]` skips the fingerprint line in a stack with a password fallback
+4. With the lid open (or on error), the module returns `PAM_IGNORE` and fingerprint runs
+
+Use the module for fingerprint-only services such as `gdm-fingerprint`. With `pam_exec.so`, a closed lid can only fail the stack. GNOME Shell 51 treats that failure as retryable: it clears the password field and restarts fingerprint, over and over.
+
+### check-lid with pam_exec.so
+
+The `check-lid` rule pattern is:
 
 ```pam
 auth    [success=1 default=ignore]    pam_exec.so quiet /path/to/check-lid
@@ -56,6 +79,7 @@ overlays.default = final: prev: {
 
 let
   lidCheckBinary = "${pkgs.pam-lid-block}/bin/check-lid";
+  lidBlockModule = "${pkgs.pam-lid-block}/lib/security/pam_lid_block.so";
 
   # Helper to create lid check rule with proper ordering relative to fprintd
   mkLidCheckRule = service: {
@@ -79,15 +103,15 @@ in
       rules.auth.lid-check = mkLidCheckRule "polkit-1";
     };
 
-    # GDM fingerprint requires [success=die] instead of [success=1] because
-    # it's fingerprint-only (no pam_unix.so fallback). When lid is closed,
-    # authentication must fail entirely so GDM falls back to gdm-password.
+    # GDM fingerprint is fingerprint-only (no pam_unix.so fallback). With the lid
+    # closed the module returns PAM_AUTHINFO_UNAVAIL, which GDM reports as
+    # "service unavailable", so GNOME Shell leaves the password prompt alone.
     gdm-fingerprint = lib.mkIf config.services.fprintd.enable {
       text = lib.mkForce ''
         auth      required                     pam_shells.so
         auth      requisite                    pam_nologin.so
         auth      requisite                    pam_faillock.so preauth
-        auth      [success=die default=ignore] ${pkgs.pam}/lib/security/pam_exec.so quiet ${lidCheckBinary}
+        auth      requisite                    ${lidBlockModule}
         auth      required                     ${pkgs.fprintd}/lib/security/pam_fprintd.so
         auth      required                     pam_env.so conffile=/etc/pam/environment readenv=0
         auth      [success=ok default=1]       ${pkgs.gdm}/lib/security/pam_gdm.so
@@ -126,7 +150,7 @@ yay -S pam-lid-block
 
 ```bash
 # Install dependencies
-sudo pacman -S gcc pkgconf systemd go-task
+sudo pacman -S gcc pkgconf systemd pam go-task
 
 # Build from source
 git clone https://github.com/shini4i/pam-lid-block
@@ -163,7 +187,7 @@ session optional    pam_env.so
 
 ```bash
 # Install dependencies
-sudo apt install build-essential pkg-config libsystemd-dev
+sudo apt install build-essential pkg-config libsystemd-dev libpam0g-dev
 
 # Install go-task (see https://taskfile.dev/installation/)
 sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d -b /usr/local/bin
@@ -194,7 +218,7 @@ auth    sufficient                     pam_fprintd.so
 
 ```bash
 # Install dependencies
-sudo dnf install gcc pkg-config systemd-devel
+sudo dnf install gcc pkg-config systemd-devel pam-devel
 
 # Install go-task (see https://taskfile.dev/installation/)
 sh -c "$(curl --location https://taskfile.dev/install.sh)" -- -d -b /usr/local/bin
@@ -227,10 +251,11 @@ session include                        system-auth
 Edit `/etc/pam.d/gdm-fingerprint`:
 
 ```pam
-auth    [success=1 default=ignore]    pam_exec.so quiet /usr/local/bin/check-lid
-auth    sufficient                     pam_fprintd.so
-auth    required                       pam_deny.so
+auth    requisite    /usr/local/lib/security/pam_lid_block.so
+auth    required     pam_fprintd.so
 ```
+
+`task install` puts the module in `/usr/local/lib/security`, which PAM does not search, so use the full path.
 
 ### SDDM (KDE Display Manager)
 
@@ -280,6 +305,9 @@ echo "Exit code: $?"
 ```bash
 # View recent check-lid logs
 journalctl -t check-lid --since "10 minutes ago"
+
+# View recent pam_lid_block.so logs (prefixed with the module and service name)
+journalctl --since "10 minutes ago" | grep pam_lid_block
 ```
 
 ### Common Issues
@@ -293,9 +321,12 @@ journalctl -t check-lid --since "10 minutes ago"
 - Some systems (desktops without a physical lid) may not have this property
 
 **Fingerprint still times out**
-- Verify PAM rule order (check-lid must come before pam_fprintd.so)
+- Verify PAM rule order (pam_lid_block.so or check-lid must come before pam_fprintd.so)
 - Ensure `quiet` flag is used with pam_exec.so
 - Check that the binary path is correct
+
+**Password field clears itself at the GDM lock screen (lid closed)**
+- `gdm-fingerprint` uses `pam_exec.so` with `check-lid`; switch it to `pam_lid_block.so` with `requisite`
 
 **PAM rule has no effect**
 - Verify the rule syntax with `pamtester` if available

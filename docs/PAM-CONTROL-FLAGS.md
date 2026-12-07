@@ -1,6 +1,6 @@
 # Understanding PAM Control Flags
 
-This document explains how PAM control flags work and why `check-lid` uses the pattern it does.
+This document explains how PAM control flags work and why `pam_lid_block.so` and `check-lid` use the patterns they do.
 
 ## PAM Basics
 
@@ -24,6 +24,7 @@ Modern PAM uses bracket notation for fine-grained control:
 | `new_authtok_reqd` | Password needs to be changed |
 | `user_unknown` | User not found |
 | `auth_err` | Authentication error |
+| `authinfo_unavail` | Authentication info unavailable (`pam_lid_block.so` with the lid closed) |
 
 ### Common Actions
 
@@ -31,10 +32,33 @@ Modern PAM uses bracket notation for fine-grained control:
 |--------|---------|
 | `ok` | Continue to next module, this result is acceptable |
 | `done` | Stop processing, return current result |
-| `die` | Stop processing, return failure |
+| `die` | Stop processing, return failure (a `PAM_SUCCESS` result becomes a failure code) |
 | `ignore` | Ignore this module's result |
 | `bad` | Mark this as a failure but continue |
 | `N` (number) | Skip the next N modules |
+
+## How pam_lid_block.so Uses PAM
+
+### Fingerprint-only service
+
+```pam
+auth    requisite    pam_lid_block.so
+auth    required     pam_fprintd.so
+```
+
+- **Lid closed:** the module returns `PAM_AUTHINFO_UNAVAIL`. `requisite` stops the stack, and `pam_authenticate()` returns that code. GDM reports it as "service unavailable", so GNOME Shell does not retry the fingerprint service.
+- **Lid open or error:** the module returns `PAM_IGNORE`. `requisite` ignores it and `pam_fprintd.so` runs.
+
+### Fingerprint before password
+
+```pam
+auth    [authinfo_unavail=1 default=ignore]    pam_lid_block.so
+auth    sufficient                             pam_fprintd.so
+auth    required                               pam_unix.so
+```
+
+- **Lid closed:** `[authinfo_unavail=1]` skips `pam_fprintd.so`, and `pam_unix.so` asks for the password.
+- **Lid open or error:** `[default=ignore]` continues to `pam_fprintd.so`.
 
 ## How check-lid Uses PAM
 
@@ -55,7 +79,7 @@ auth    required                       pam_unix.so
 3. Control jumps to `pam_unix.so` (password auth)
 4. Result: Fingerprint is skipped, password is requested
 
-**Case 2: Lid is OPEN (check-lid returns 1 = PAM_AUTH_ERR)**
+**Case 2: Lid is OPEN (check-lid exits 1, pam_exec.so returns PAM_SYSTEM_ERR)**
 
 1. `pam_exec.so` runs `check-lid`, which returns 1
 2. `[default=ignore]` → Ignore this result, continue
@@ -64,13 +88,15 @@ auth    required                       pam_unix.so
 
 ### Why This Works
 
-The key insight is that PAM exit codes are inverted from shell conventions:
-- Shell: 0 = success, non-zero = failure
-- PAM: 0 = PAM_SUCCESS, 1 = PAM_AUTH_ERR
+`pam_exec.so` maps the helper's exit status to a PAM result:
+- Exit 0 → `PAM_SUCCESS`
+- Any other exit → `PAM_SYSTEM_ERR`
 
-`check-lid` returns:
-- 0 (PAM_SUCCESS) when lid is closed → trigger `[success=1]` to skip fingerprint
-- 1 (PAM_AUTH_ERR) when lid is open → trigger `[default=ignore]` to continue
+`check-lid` exits:
+- 0 when the lid is closed → `PAM_SUCCESS` triggers `[success=1]` to skip fingerprint
+- 1 when the lid is open → `PAM_SYSTEM_ERR` triggers `[default=ignore]` to continue
+
+`pam_exec.so` cannot return `PAM_AUTHINFO_UNAVAIL`, so for fingerprint-only services use `pam_lid_block.so`.
 
 ## Alternative Patterns
 
@@ -82,10 +108,10 @@ auth    sufficient                       pam_fprintd.so
 ```
 
 With `[success=die]`:
-- Lid closed → Authentication succeeds immediately (no password needed)
+- Lid closed → the stack stops and fails (`die` turns `PAM_SUCCESS` into a failure code)
 - Lid open → Continue to fingerprint
 
-**Use case:** When you want to skip ALL authentication if lid is closed.
+**Drawback:** the caller sees an ordinary authentication failure. GNOME Shell 51 retries the fingerprint service after each one and clears the password field. Use `pam_lid_block.so` with `requisite` instead.
 
 ### Using `sufficient`
 
@@ -133,3 +159,4 @@ Note: Removing `quiet` will show output to the user during authentication.
 - [Linux-PAM documentation](http://www.linux-pam.org/Linux-PAM-html/)
 - [pam.conf(5) man page](https://man7.org/linux/man-pages/man5/pam.conf.5.html)
 - [pam_exec(8) man page](https://man7.org/linux/man-pages/man8/pam_exec.8.html)
+- `pam_lid_block(8)` man page (`docs/pam_lid_block.8`)

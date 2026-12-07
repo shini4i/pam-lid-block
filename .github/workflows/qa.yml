@@ -6,19 +6,24 @@ on:
   pull_request:
     branches: [main]
 
+permissions: {}
+
 jobs:
   build:
     name: Build and Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0  # For git describe version
+          persist-credentials: false
 
       - name: Install Nix
-        uses: cachix/install-nix-action@4e002c8ec80594ecd40e759629461e26c8abed15 # v31.9.0
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       - name: Check code formatting
         run: nix develop --command task format:check
@@ -32,6 +37,13 @@ jobs:
 
       - name: Build
         run: nix develop --command task build
+
+      - name: Check release artifacts have no test hooks
+        run: |
+          if grep -q -e PAM_LID_BLOCK_TEST -e CHECK_LID_TEST build/check-lid build/pam_lid_block.so; then
+            echo "A release artifact contains a test-mode hook"
+            exit 1
+          fi
 
       - name: Run tests
         run: nix develop --command task test
@@ -57,15 +69,18 @@ jobs:
   sanitizer-test:
     name: Sanitizer Tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Nix
-        uses: cachix/install-nix-action@4e002c8ec80594ecd40e759629461e26c8abed15 # v31.9.0
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       - name: Build and run with sanitizers
         run: nix develop --command task test:sanitizer

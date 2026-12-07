@@ -29,6 +29,9 @@ static int tests_passed = 0;
 static int tests_failed = 0;
 static int tests_skipped = 0;
 
+/* Binary under test; argv[1] of main() overrides it */
+static const char *check_lid_path = "./build/check-lid-test";
+
 #define RUN_TEST(test_func)                                                                        \
     do {                                                                                           \
         printf("  Running %s... ", #test_func);                                                    \
@@ -100,9 +103,9 @@ static int run_check_lid_env(char *const args[], char *const envp[]) {
             _exit(126);
         }
         if (envp != NULL) {
-            execve("./build/check-lid", args, envp);
+            execve(check_lid_path, args, envp);
         } else {
-            execv("./build/check-lid", args);
+            execv(check_lid_path, args);
         }
         _exit(127);
     }
@@ -154,7 +157,7 @@ static int run_check_lid_capture(char *const args[], char *output, size_t output
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
         close(pipefd[1]);
-        execv("./build/check-lid", args);
+        execv(check_lid_path, args);
         _exit(127);
     }
 
@@ -407,7 +410,7 @@ static int test_error_verbose_output(void) {
             _exit(126);
         }
         char *envp[] = {"CHECK_LID_TEST_FORCE_ERROR=dbus", NULL};
-        execve("./build/check-lid", args, envp);
+        execve(check_lid_path, args, envp);
         _exit(127);
     }
 
@@ -458,7 +461,7 @@ static int test_signal_helper(int sig) {
         char *args[] = {"check-lid", NULL};
         /* Delay 500ms to give parent time to send signal */
         char *envp[] = {"CHECK_LID_TEST_DELAY_MS=500", NULL};
-        execve("./build/check-lid", args, envp);
+        execve(check_lid_path, args, envp);
         _exit(127);
     }
 
@@ -638,12 +641,20 @@ static int test_forced_state_consistency(void) {
  * Main
  * ============================================================================ */
 
-int main(void) {
+/**
+ * @brief Run the suite against the check-lid binary at argv[1], or ./build/check-lid-test.
+ *
+ * @return 0 when every test passes, 1 otherwise
+ */
+int main(int argc, char *argv[]) {
     printf("\n=== check-lid Test Suite ===\n\n");
 
-    if (access("./build/check-lid", X_OK) != 0) {
-        fprintf(stderr, "Error: ./build/check-lid not found or not executable.\n");
-        fprintf(stderr, "Run 'task build' first.\n");
+    if (argc > 1) {
+        check_lid_path = argv[1];
+    }
+    if (access(check_lid_path, X_OK) != 0) {
+        fprintf(stderr, "Error: %s not found or not executable.\n", check_lid_path);
+        fprintf(stderr, "Run 'task build:test' first.\n");
         return 1;
     }
 
