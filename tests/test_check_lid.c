@@ -29,6 +29,9 @@ static int tests_passed = 0;
 static int tests_failed = 0;
 static int tests_skipped = 0;
 
+/* Binary under test; argv[1] of main() overrides it */
+static const char *check_lid_path = "./build/check-lid-test";
+
 #define RUN_TEST(test_func)                                                                        \
     do {                                                                                           \
         printf("  Running %s... ", #test_func);                                                    \
@@ -100,9 +103,9 @@ static int run_check_lid_env(char *const args[], char *const envp[]) {
             _exit(126);
         }
         if (envp != NULL) {
-            execve("./build/check-lid", args, envp);
+            execve(check_lid_path, args, envp);
         } else {
-            execv("./build/check-lid", args);
+            execv(check_lid_path, args);
         }
         _exit(127);
     }
@@ -118,6 +121,36 @@ static int run_check_lid_env(char *const args[], char *const envp[]) {
     }
 
     return -1;
+}
+
+/**
+ * @brief Read @p fd until EOF, keeping the first @p size - 1 bytes as a C string.
+ *
+ * Draining to EOF keeps the child from dying of SIGPIPE on a late write.
+ *
+ * @param fd Read end of the child's output pipe
+ * @param buf Output buffer, always NUL-terminated; output past @p size - 1 bytes is discarded
+ * @param size Size of @p buf; must be at least 1
+ */
+static void read_until_eof(int fd, char *buf, size_t size) {
+    size_t used = 0;
+    char discard[256];
+
+    for (;;) {
+        char *dst = used < size - 1 ? buf + used : discard;
+        size_t room = used < size - 1 ? size - 1 - used : sizeof(discard);
+        ssize_t n = read(fd, dst, room);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            break;
+        }
+        if (dst == buf + used) {
+            used += (size_t)n;
+        }
+    }
+    buf[used] = '\0';
 }
 
 /**
@@ -154,19 +187,14 @@ static int run_check_lid_capture(char *const args[], char *output, size_t output
         dup2(pipefd[1], STDOUT_FILENO);
         dup2(pipefd[1], STDERR_FILENO);
         close(pipefd[1]);
-        execv("./build/check-lid", args);
+        execv(check_lid_path, args);
         _exit(127);
     }
 
     /* Parent process */
     close(pipefd[1]);
 
-    ssize_t bytes_read = read(pipefd[0], output, output_size - 1);
-    if (bytes_read >= 0) {
-        output[bytes_read] = '\0';
-    } else {
-        output[0] = '\0';
-    }
+    read_until_eof(pipefd[0], output, output_size);
     close(pipefd[0]);
 
     int status;
@@ -174,6 +202,9 @@ static int run_check_lid_capture(char *const args[], char *output, size_t output
 
     if (WIFEXITED(status)) {
         return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        return 128 + WTERMSIG(status);
     }
 
     return -1;
@@ -407,25 +438,92 @@ static int test_error_verbose_output(void) {
             _exit(126);
         }
         char *envp[] = {"CHECK_LID_TEST_FORCE_ERROR=dbus", NULL};
-        execve("./build/check-lid", args, envp);
+        execve(check_lid_path, args, envp);
         _exit(127);
     }
 
     close(pipefd[1]);
-    ssize_t bytes_read = read(pipefd[0], output, sizeof(output) - 1);
-    if (bytes_read >= 0) {
-        output[bytes_read] = '\0';
-    } else {
-        output[0] = '\0';
-    }
+    read_until_eof(pipefd[0], output, sizeof(output));
     close(pipefd[0]);
 
     int status;
     waitpid(pid, &status, 0);
 
+    if (WIFSIGNALED(status)) {
+        fprintf(stderr, "\n    check-lid killed by signal %d\n", WTERMSIG(status));
+    }
     ASSERT_TRUE(WIFEXITED(status));
     ASSERT_EQ(1, WEXITSTATUS(status));
     ASSERT_STR_CONTAINS(output, "TEST MODE");
+
+    return TEST_PASS;
+}
+
+/**
+ * @brief Fork a child that writes @p chunks, pausing 50 ms before each, then exits 0.
+ *
+ * @param chunks NULL-terminated strings to write to the pipe
+ * @param buf Buffer passed to read_until_eof()
+ * @param size Size of @p buf
+ * @return Child wait status, or -1 on pipe/fork failure
+ */
+static int drain_child_writes(const char *const chunks[], char *buf, size_t size) {
+    int pipefd[2];
+    if (pipe(pipefd) < 0) {
+        return -1;
+    }
+
+    pid_t pid = fork();
+    if (pid < 0) {
+        close(pipefd[0]);
+        close(pipefd[1]);
+        return -1;
+    }
+
+    if (pid == 0) {
+        close(pipefd[0]);
+        for (size_t i = 0; chunks[i] != NULL; i++) {
+            usleep(50000);
+            if (write(pipefd[1], chunks[i], strlen(chunks[i])) < 0) {
+                _exit(126);
+            }
+        }
+        _exit(0);
+    }
+
+    close(pipefd[1]);
+    read_until_eof(pipefd[0], buf, size);
+    close(pipefd[0]);
+
+    int status;
+    waitpid(pid, &status, 0);
+    return status;
+}
+
+/** @brief A write arriving after the first chunk is read, not lost to SIGPIPE. */
+static int test_read_until_eof_late_write(void) {
+    const char *const chunks[] = {"first", "second", NULL};
+    char buf[64];
+
+    int status = drain_child_writes(chunks, buf, sizeof(buf));
+
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(0, WEXITSTATUS(status));
+    ASSERT_TRUE(strcmp(buf, "firstsecond") == 0);
+
+    return TEST_PASS;
+}
+
+/** @brief Output larger than the buffer is truncated, and the writer still exits cleanly. */
+static int test_read_until_eof_overflow(void) {
+    const char *const chunks[] = {"xxxxxxxx", "xxxxxxxx", "xxxxxxxx", NULL};
+    char buf[8];
+
+    int status = drain_child_writes(chunks, buf, sizeof(buf));
+
+    ASSERT_TRUE(WIFEXITED(status));
+    ASSERT_EQ(0, WEXITSTATUS(status));
+    ASSERT_TRUE(strcmp(buf, "xxxxxxx") == 0);
 
     return TEST_PASS;
 }
@@ -458,7 +556,7 @@ static int test_signal_helper(int sig) {
         char *args[] = {"check-lid", NULL};
         /* Delay 500ms to give parent time to send signal */
         char *envp[] = {"CHECK_LID_TEST_DELAY_MS=500", NULL};
-        execve("./build/check-lid", args, envp);
+        execve(check_lid_path, args, envp);
         _exit(127);
     }
 
@@ -638,12 +736,20 @@ static int test_forced_state_consistency(void) {
  * Main
  * ============================================================================ */
 
-int main(void) {
+/**
+ * @brief Run the suite against the check-lid binary at argv[1], or ./build/check-lid-test.
+ *
+ * @return 0 when every test passes, 1 otherwise
+ */
+int main(int argc, char *argv[]) {
     printf("\n=== check-lid Test Suite ===\n\n");
 
-    if (access("./build/check-lid", X_OK) != 0) {
-        fprintf(stderr, "Error: ./build/check-lid not found or not executable.\n");
-        fprintf(stderr, "Run 'task build' first.\n");
+    if (argc > 1) {
+        check_lid_path = argv[1];
+    }
+    if (access(check_lid_path, X_OK) != 0) {
+        fprintf(stderr, "Error: %s not found or not executable.\n", check_lid_path);
+        fprintf(stderr, "Run 'task build:test' first.\n");
         return 1;
     }
 
@@ -662,6 +768,10 @@ int main(void) {
     RUN_TEST(test_force_lid_closed);
     RUN_TEST(test_force_lid_open);
     RUN_TEST(test_error_verbose_output);
+
+    printf("\nOutput Capture Tests:\n");
+    RUN_TEST(test_read_until_eof_late_write);
+    RUN_TEST(test_read_until_eof_overflow);
 
     printf("\nSignal Handler Tests:\n");
     RUN_TEST(test_signal_sigterm);

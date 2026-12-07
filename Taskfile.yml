@@ -2,6 +2,8 @@ version: '3'
 
 vars:
   BINARY: check-lid
+  MODULE: pam_lid_block.so
+  TEST_MODULE: pam_lid_block-test.so
   VERSION:
     sh: git describe --tags --always --dirty 2>/dev/null || echo "dev"
   BUILD_DIR: build
@@ -10,6 +12,8 @@ vars:
   PREFIX: /usr/local
   BINDIR: '{{.PREFIX}}/bin'
   MANDIR: '{{.PREFIX}}/share/man/man1'
+  MAN8DIR: '{{.PREFIX}}/share/man/man8'
+  SECURITYDIR: '{{.PREFIX}}/lib/security'
 
   # Compiler settings
   CC: gcc
@@ -21,6 +25,10 @@ vars:
   # Security-hardened build flags (release)
   CFLAGS: -O2 {{.BASE_CFLAGS}} -fstack-protector-strong -fPIE -D_FORTIFY_SOURCE=2
   LDFLAGS: -Wl,-z,relro,-z,now -pie
+
+  # PAM module flags: shared object, only the pam_sm_* entry points exported
+  MODULE_CFLAGS: -O2 {{.BASE_CFLAGS}} -fstack-protector-strong -fPIC -fvisibility=hidden -D_FORTIFY_SOURCE=2
+  MODULE_LDFLAGS: -shared -Wl,-z,relro,-z,now -Wl,--no-undefined
 
   # Debug build flags (no optimization, no FORTIFY_SOURCE)
   DEBUG_CFLAGS: -g -O1 {{.BASE_CFLAGS}} -DDEBUG
@@ -42,14 +50,16 @@ tasks:
     silent: true
 
   build:
-    desc: Build the check-lid binary (release)
+    desc: Build the check-lid binary and the PAM module (release)
     cmds:
       - mkdir -p {{.BUILD_DIR}}
       - '{{.CC}} {{.CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd) -o {{.BUILD_DIR}}/{{.BINARY}} {{.SRC_DIR}}/check-lid.c {{.LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd)'
+      - '{{.CC}} {{.MODULE_CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd pam) -o {{.BUILD_DIR}}/{{.MODULE}} {{.SRC_DIR}}/pam_lid_block.c {{.MODULE_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd pam)'
     sources:
       - '{{.SRC_DIR}}/*.c'
     generates:
       - '{{.BUILD_DIR}}/{{.BINARY}}'
+      - '{{.BUILD_DIR}}/{{.MODULE}}'
 
   build:debug:
     desc: Build with debug symbols (no optimization)
@@ -72,34 +82,45 @@ tasks:
       - '{{.BUILD_DIR}}/{{.BINARY}}-asan'
 
   build:test:
-    desc: Build the test binary and test-enabled check-lid
+    desc: Build the test runners, test-enabled check-lid and test-enabled PAM module
     cmds:
       - mkdir -p {{.BUILD_DIR}}
       # Build test-enabled version of check-lid for tests to exec
-      - '{{.CC}} {{.TEST_CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd) -o {{.BUILD_DIR}}/{{.BINARY}} {{.SRC_DIR}}/check-lid.c {{.TEST_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd)'
+      - '{{.CC}} {{.TEST_CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd) -o {{.BUILD_DIR}}/{{.BINARY}}-test {{.SRC_DIR}}/check-lid.c {{.TEST_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd)'
       # Build the test runner
       - '{{.CC}} {{.TEST_CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd) -o {{.BUILD_DIR}}/test_check_lid {{.TEST_DIR}}/test_check_lid.c {{.TEST_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd)'
+      # Build test-enabled PAM module and its test runner
+      - '{{.CC}} {{.TEST_CFLAGS}} -fPIC -fvisibility=hidden $({{.PKG_CONFIG}} --cflags libsystemd pam) -o {{.BUILD_DIR}}/{{.TEST_MODULE}} {{.SRC_DIR}}/pam_lid_block.c {{.MODULE_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd pam)'
+      - '{{.CC}} {{.TEST_CFLAGS}} $({{.PKG_CONFIG}} --cflags pam) -o {{.BUILD_DIR}}/test_pam_module {{.TEST_DIR}}/test_pam_module.c $({{.PKG_CONFIG}} --libs pam)'
     sources:
       - '{{.SRC_DIR}}/*.c'
       - '{{.TEST_DIR}}/*.c'
     generates:
+      - '{{.BUILD_DIR}}/{{.BINARY}}-test'
       - '{{.BUILD_DIR}}/test_check_lid'
+      - '{{.BUILD_DIR}}/{{.TEST_MODULE}}'
+      - '{{.BUILD_DIR}}/test_pam_module'
 
   test:
     desc: Run unit tests
     deps: [build:test]
     cmds:
       - ./{{.BUILD_DIR}}/test_check_lid
+      - ./{{.BUILD_DIR}}/test_pam_module
 
   test:sanitizer:
     desc: Run tests with sanitizers enabled
     cmds:
       - mkdir -p {{.BUILD_DIR}}
       # Build test-enabled version of check-lid with sanitizers
-      - 'clang {{.SANITIZER_CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd) -o {{.BUILD_DIR}}/{{.BINARY}} {{.SRC_DIR}}/check-lid.c {{.SANITIZER_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd)'
+      - 'clang {{.SANITIZER_CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd) -o {{.BUILD_DIR}}/{{.BINARY}}-test-asan {{.SRC_DIR}}/check-lid.c {{.SANITIZER_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd)'
       # Build the test runner with sanitizers
       - 'clang {{.SANITIZER_CFLAGS}} $({{.PKG_CONFIG}} --cflags libsystemd) -o {{.BUILD_DIR}}/test_check_lid-asan {{.TEST_DIR}}/test_check_lid.c {{.SANITIZER_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd)'
-      - ./{{.BUILD_DIR}}/test_check_lid-asan
+      # Build the test-enabled PAM module and its test runner with sanitizers
+      - 'clang {{.SANITIZER_CFLAGS}} -fPIC -fvisibility=hidden $({{.PKG_CONFIG}} --cflags libsystemd pam) -o {{.BUILD_DIR}}/pam_lid_block-test-asan.so {{.SRC_DIR}}/pam_lid_block.c -shared {{.SANITIZER_LDFLAGS}} $({{.PKG_CONFIG}} --libs libsystemd pam)'
+      - 'clang {{.SANITIZER_CFLAGS}} $({{.PKG_CONFIG}} --cflags pam) -o {{.BUILD_DIR}}/test_pam_module-asan {{.TEST_DIR}}/test_pam_module.c {{.SANITIZER_LDFLAGS}} $({{.PKG_CONFIG}} --libs pam)'
+      - ./{{.BUILD_DIR}}/test_check_lid-asan ./{{.BUILD_DIR}}/{{.BINARY}}-test-asan
+      - ./{{.BUILD_DIR}}/test_pam_module-asan ./{{.BUILD_DIR}}/pam_lid_block-test-asan.so
 
   run:
     desc: Build and run the binary
@@ -131,6 +152,7 @@ tasks:
     desc: Run clang-tidy static analysis
     cmds:
       - clang-tidy {{.SRC_DIR}}/check-lid.c -- $({{.PKG_CONFIG}} --cflags libsystemd) -DVERSION=\"{{.VERSION}}\"
+      - clang-tidy {{.SRC_DIR}}/pam_lid_block.c -- $({{.PKG_CONFIG}} --cflags libsystemd pam)
 
   format:
     desc: Format code with clang-format
@@ -149,17 +171,21 @@ tasks:
       - rm -rf {{.BUILD_DIR}}
 
   install:
-    desc: Install the binary and man page to system
+    desc: Install the binary, PAM module and man pages to system
     deps: [build]
     cmds:
       - install -Dm755 {{.BUILD_DIR}}/{{.BINARY}} {{.DESTDIR}}{{.BINDIR}}/{{.BINARY}}
       - install -Dm644 docs/check-lid.1 {{.DESTDIR}}{{.MANDIR}}/{{.BINARY}}.1
+      - install -Dm755 {{.BUILD_DIR}}/{{.MODULE}} {{.DESTDIR}}{{.SECURITYDIR}}/{{.MODULE}}
+      - install -Dm644 docs/pam_lid_block.8 {{.DESTDIR}}{{.MAN8DIR}}/pam_lid_block.8
 
   uninstall:
-    desc: Remove the binary and man page from system
+    desc: Remove the binary, PAM module and man pages from system
     cmds:
       - rm -f {{.DESTDIR}}{{.BINDIR}}/{{.BINARY}}
       - rm -f {{.DESTDIR}}{{.MANDIR}}/{{.BINARY}}.1
+      - rm -f {{.DESTDIR}}{{.SECURITYDIR}}/{{.MODULE}}
+      - rm -f {{.DESTDIR}}{{.MAN8DIR}}/pam_lid_block.8
 
   version:
     desc: Show version information

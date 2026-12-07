@@ -14,6 +14,7 @@ check-lid \- query laptop lid state for PAM authentication
 is a PAM helper utility that queries the laptop lid state via the systemd-logind
 D-Bus API. It is designed to be used with PAM rules to skip fingerprint
 authentication when the laptop lid is closed (clamshell mode with external monitors).
+For fingerprint-only services such as \fIgdm-fingerprint\fR, use \fBpam_lid_block\fR(8) instead.
 .PP
 The utility connects to the system D-Bus and queries the \fBLidClosed\fR property
 from \fBorg.freedesktop.login1.Manager\fR. A timeout is enforced to prevent
@@ -93,6 +94,7 @@ check-lid --verbose
 .RE
 .SH SEE ALSO
 .BR pam (7),
+.BR pam_lid_block (8),
 .BR pam.d (5),
 .BR pam_exec (8),
 .BR pam_fprintd (8),

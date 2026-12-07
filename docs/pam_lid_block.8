@@ -1,0 +1,74 @@
+.\" Man page for pam_lid_block
+.\" SPDX-License-Identifier: GPL-3.0-only
+.\"
+.TH PAM_LID_BLOCK 8 "December 2026" "pam-lid-block" "Linux-PAM Manual"
+.SH NAME
+pam_lid_block \- PAM module that makes fingerprint authentication unavailable while the lid is closed
+.SH SYNOPSIS
+.B pam_lid_block.so
+.SH DESCRIPTION
+.B pam_lid_block
+queries the \fBLidClosed\fR property of \fBorg.freedesktop.login1.Manager\fR over the
+system D-Bus, with a 5-second timeout. Place it before \fBpam_fprintd.so\fR in the
+\fBauth\fR stack.
+.PP
+When the lid is closed the module returns \fBPAM_AUTHINFO_UNAVAIL\fR. GDM reports that
+code as "service unavailable", so GNOME Shell stops starting the fingerprint
+conversation and leaves the password prompt alone.
+.PP
+Prefer this module over \fBcheck-lid\fR(1) with \fBpam_exec\fR(8) for fingerprint-only
+services such as \fIgdm-fingerprint\fR: \fBpam_exec\fR can only return success or a
+system error, and GNOME Shell 51 treats every such failure as a retryable error that
+clears the password field.
+.SH OPTIONS
+The module takes no arguments.
+.SH MODULE TYPES PROVIDED
+Only the \fBauth\fR module type is provided. \fBpam_sm_setcred\fR returns
+\fBPAM_IGNORE\fR.
+.SH RETURN VALUES
+.TP
+.B PAM_AUTHINFO_UNAVAIL
+The lid is closed.
+.TP
+.B PAM_IGNORE
+The lid is open, or its state could not be read (fail-safe: fingerprint proceeds).
+.SH EXAMPLES
+PAM does not search the default install directory (\fI/usr/local/lib/security\fR), so the examples name the module by full path. Adjust the path to where the module is installed.
+.PP
+Fingerprint-only service (\fI/etc/pam.d/gdm-fingerprint\fR):
+.PP
+.RS
+.nf
+auth    requisite    /usr/local/lib/security/pam_lid_block.so
+auth    required     pam_fprintd.so
+.fi
+.RE
+.PP
+Fingerprint before password (\fI/etc/pam.d/sudo\fR):
+.PP
+.RS
+.nf
+auth    [authinfo_unavail=1 default=ignore]    /usr/local/lib/security/pam_lid_block.so
+auth    sufficient                              pam_fprintd.so
+auth    required                                pam_unix.so
+.fi
+.RE
+.SH LOGGING
+Messages go to syslog through \fBpam_syslog\fR(3), tagged with the calling service:
+.PP
+.RS
+journalctl --since "10 minutes ago" | grep pam_lid_block
+.RE
+.SH SEE ALSO
+.BR check-lid (1),
+.BR pam (7),
+.BR pam.d (5),
+.BR pam_fprintd (8),
+.BR systemd-logind (8)
+.SH BUGS
+Report bugs at: https://github.com/shini4i/pam-lid-block/issues
+.SH AUTHOR
+Written by shini4i.
+.SH COPYRIGHT
+Copyright \(co 2026 shini4i.
+License GPLv3: GNU GPL version 3 <https://gnu.org/licenses/gpl.html>.

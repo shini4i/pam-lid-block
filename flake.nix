@@ -27,6 +27,7 @@
 
           buildInputs = with pkgs; [
             systemd
+            pam
           ];
 
           shellHook = ''

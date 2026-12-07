@@ -5,6 +5,8 @@ on:
     tags:
       - 'v[0-9]*.[0-9]*.[0-9]*'
 
+permissions: {}
+
 jobs:
   release:
     name: Build and Release
@@ -14,12 +16,13 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Install Nix
-        uses: cachix/install-nix-action@4e002c8ec80594ecd40e759629461e26c8abed15 # v31.9.0
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       - name: Build
         run: nix develop --command task build
@@ -27,12 +30,20 @@ jobs:
       - name: Run tests
         run: nix develop --command task test
 
+      - name: Check release artifacts have no test hooks
+        run: |
+          if grep -q -e PAM_LID_BLOCK_TEST -e CHECK_LID_TEST build/check-lid build/pam_lid_block.so; then
+            echo "A release artifact contains a test-mode hook"
+            exit 1
+          fi
+
       - name: Create Release
-        uses: softprops/action-gh-release@da05d552573ad5aba039eaac05058a918a7bf631 # v2.2.2
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           generate_release_notes: true
           files: |
             build/check-lid
+            build/pam_lid_block.so
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
@@ -41,13 +52,14 @@ jobs:
     needs: [release]
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    permissions: {}
 
     steps:
       - name: Install Nix
-        uses: cachix/install-nix-action@4e002c8ec80594ecd40e759629461e26c8abed15 # v31.9.0
+        uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
 
       - name: Update nixpkgs
-        uses: shini4i/nixpkgs-updater@v1
+        uses: shini4i/nixpkgs-updater@v1 # zizmor: ignore[unpinned-uses] own action, semver tag allowed
         with:
           package-name: pam-lid-block
           version: ${{ github.ref_name }}
